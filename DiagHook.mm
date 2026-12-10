@@ -244,7 +244,8 @@ namespace
 
         g_previous_terminate = std::set_terminate( &on_terminate );
 
-        for ( int signal_number : { SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE } )
+        static const int k_signals[ ] = { SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE };
+        for ( int signal_number : k_signals )
             signal( signal_number, &on_signal );
     }
 
@@ -308,7 +309,8 @@ __attribute__( ( constructor ) ) static void diag_hook_init( )
         observe( );
     } );
 
-    for ( double seconds : { 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 9.0 } )
+    static const double k_beats[ ] = { 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 9.0 };
+    for ( double seconds : k_beats )
     {
         dispatch_after( dispatch_time( DISPATCH_TIME_NOW, static_cast< int64_t >( seconds * NSEC_PER_SEC ) ),
                         dispatch_get_main_queue( ), ^{
