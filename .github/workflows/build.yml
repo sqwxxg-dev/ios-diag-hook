@@ -1,0 +1,105 @@
+name: Build
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # Cross-compiled for arm64, so the host architecture does not matter. The
+    # Intel pool is tried first because GitHub's arm64 macOS runners are the
+    # ones that regularly fail to be allocated.
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+
+    env:
+      THEOS: ${{ github.workspace }}/.theos-sdk
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          brew install make ldid xz
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+
+      - name: Cache Theos
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.THEOS }}
+          key: theos-${{ runner.os }}-${{ runner.arch }}-v1
+
+      - name: Install Theos
+        run: |
+          if [ ! -d "$THEOS/makefiles" ]; then
+            git clone --quiet --recursive --depth 1 https://github.com/theos/theos.git "$THEOS"
+          fi
+          if [ ! -d "$THEOS/sdks/iPhoneOS16.5.sdk" ]; then
+            rm -rf "$THEOS/sdks"
+            git clone --quiet --depth 1 --filter=blob:none --sparse \
+              https://github.com/theos/sdks.git "$THEOS/sdks"
+            git -C "$THEOS/sdks" sparse-checkout set iPhoneOS16.5.sdk
+          fi
+          echo "$THEOS/bin" >> "$GITHUB_PATH"
+
+      - name: Build
+        run: |
+          make -j"$(sysctl -n hw.ncpu)" all
+
+      - name: Package dylib
+        run: |
+          mkdir -p artifacts
+          find . -name 'DiagHook.dylib' -not -path './artifacts/*' \
+            -exec cp -v {} artifacts/libDiag.dylib \;
+
+          # The IPA is injected with
+          #   python tools/inject_ipa.py --ipa app.ipa --dylib libDiag.dylib
+          # so LC_ID_DYLIB has to name the Frameworks path the injector writes.
+          xcrun install_name_tool -id @executable_path/Frameworks/libDiag.dylib \
+            artifacts/libDiag.dylib
+
+          # Theos adds a rootless rpath. It is meaningless for an injected
+          # dylib and makes dyld search a directory that does not exist.
+          for rpath in $(otool -l artifacts/libDiag.dylib \
+            | awk '/cmd LC_RPATH/{getline; getline; print $2}'); do
+            xcrun install_name_tool -delete_rpath "$rpath" artifacts/libDiag.dylib
+          done
+
+          ldid -S artifacts/libDiag.dylib
+          otool -l artifacts/libDiag.dylib | grep -A2 LC_RPATH || true
+          ls -la artifacts
+
+      - name: Check imports
+        run: |
+          # -undefined dynamic_lookup keeps a typo in a symbol name out of the
+          # link and turns it into a dyld abort at launch instead.
+          imports=$(nm -u artifacts/libDiag.dylib | awk 'NF { print $NF }')
+          for bad in _NSSetUncaughtExceptionHandler _backtrace; do
+            printf '%s\n' "$imports" | grep -qx "$bad" || continue
+            echo "::error::unexpected symbol $bad"
+            exit 1
+          done
+          printf '%s\n' "$imports" > "$RUNNER_TEMP/imports.txt"
+          echo "imports:"
+          cat "$RUNNER_TEMP/imports.txt"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libDiag
+          path: artifacts/libDiag.dylib
+
+      - name: Attach to rolling release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build
+          name: build
+          files: artifacts/libDiag.dylib
+          fail_on_unmatched_files: true
