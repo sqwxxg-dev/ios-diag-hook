@@ -15,21 +15,34 @@ concurrency:
 jobs:
   build:
     # Cross-compiled for arm64, so the host architecture does not matter. The
-    # Intel pool is tried first because GitHub's arm64 macOS runners are the
-    # ones that regularly fail to be allocated.
-    runs-on: macos-15-intel
+    # arm64 pool has Homebrew bottles; the Intel pool is Tier 3 and compiles
+    # openssl and libplist from source, which costs ten minutes per run.
+    runs-on: macos-15
     timeout-minutes: 45
 
     env:
       THEOS: ${{ github.workspace }}/.theos-sdk
+      # Never let Homebrew "upgrade" a preinstalled formula to satisfy a
+      # dependency: that is what made the first run fail on `brew link`.
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_UPGRADE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
 
     steps:
       - uses: actions/checkout@v4
 
       - name: Install tools
         run: |
-          brew install make ldid xz
+          # GNU make is the only hard requirement: the Theos makefiles use
+          # .ONESHELL, which macOS make 3.81 does not implement.
+          brew install make
+
+          # ldid only ad-hoc signs the dylib; codesign does the same thing and
+          # needs neither openssl nor libplist. Keep ldid optional.
+          brew install ldid xz || echo "::warning::ldid/xz unavailable, will sign with codesign"
+
           echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+          make --version | head -n 1
 
       - name: Cache Theos
         uses: actions/cache@v4
@@ -73,7 +86,11 @@ jobs:
             xcrun install_name_tool -delete_rpath "$rpath" artifacts/libDiag.dylib
           done
 
-          ldid -S artifacts/libDiag.dylib
+          if command -v ldid >/dev/null 2>&1; then
+            ldid -S artifacts/libDiag.dylib
+          else
+            codesign --force --sign - artifacts/libDiag.dylib
+          fi
           otool -l artifacts/libDiag.dylib | grep -A2 LC_RPATH || true
           ls -la artifacts
 
@@ -91,10 +108,17 @@ jobs:
 
           # A dylib that silently lost its constructor would load and do
           # nothing, which looks exactly like "the injection did not work".
-          if ! nm -a artifacts/libDiag.dylib | grep -q diag_hook_init; then
-            echo "::error::diag_hook_init missing - the constructor was stripped"
-            exit 1
-          fi
+          # The symbol name survives only until `strip`, so look at the section
+          # that dyld actually walks instead.
+          init_size=$(otool -l artifacts/libDiag.dylib \
+            | awk '/sectname __mod_init_func/{f=1} f&&/^ *size/{print $2; exit}')
+          echo "mod_init_func size: ${init_size:-<section missing>}"
+          case "$init_size" in
+            ""|0x0000000000000000)
+              echo "::error::no constructors left in libDiag.dylib"
+              exit 1
+              ;;
+          esac
 
       - uses: actions/upload-artifact@v4
         with:
