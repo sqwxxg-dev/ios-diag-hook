@@ -76,8 +76,9 @@ jobs:
       - name: Package dylib
         run: |
           mkdir -p artifacts
-          find . -name 'DiagHook.dylib' -not -path './artifacts/*' \
-            -exec cp -v {} artifacts/libDiag.dylib \;
+          # Explicit path, not `find`: the dSYM bundle holds a second file of
+          # the same name and the DWARF copy is not a loadable image.
+          cp -v .theos/obj/DiagHook.dylib artifacts/libDiag.dylib
 
           # The IPA is injected with
           #   python tools/inject_ipa.py --ipa app.ipa --dylib libDiag.dylib
