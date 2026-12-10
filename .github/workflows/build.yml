@@ -15,9 +15,11 @@ concurrency:
 jobs:
   build:
     # Cross-compiled for arm64, so the host architecture does not matter. The
-    # arm64 pool has Homebrew bottles; the Intel pool is Tier 3 and compiles
-    # openssl and libplist from source, which costs ten minutes per run.
-    runs-on: macos-15
+    # Intel pool is used because it allocates immediately; the arm64 macOS
+    # runners sit in the queue. Everything that dragged Homebrew into building
+    # openssl from source on this Tier 3 image has been dropped, so the only
+    # formula left is GNU make itself, which has no dependencies.
+    runs-on: macos-15-intel
     timeout-minutes: 45
 
     env:
@@ -34,12 +36,10 @@ jobs:
       - name: Install tools
         run: |
           # GNU make is the only hard requirement: the Theos makefiles use
-          # .ONESHELL, which macOS make 3.81 does not implement.
+          # .ONESHELL, which macOS make 3.81 does not implement. ldid is not
+          # needed (codesign ad-hoc signs the dylib) and neither is xz, which
+          # only exists to unpack Debian packages.
           brew install make
-
-          # ldid only ad-hoc signs the dylib; codesign does the same thing and
-          # needs neither openssl nor libplist. Keep ldid optional.
-          brew install ldid xz || echo "::warning::ldid/xz unavailable, will sign with codesign"
 
           echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
           make --version | head -n 1
