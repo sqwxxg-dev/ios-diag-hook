@@ -77,19 +77,24 @@ jobs:
           otool -l artifacts/libDiag.dylib | grep -A2 LC_RPATH || true
           ls -la artifacts
 
-      - name: Check imports
+      - name: Validate dylib
         run: |
-          # -undefined dynamic_lookup keeps a typo in a symbol name out of the
-          # link and turns it into a dyld abort at launch instead.
-          imports=$(nm -u artifacts/libDiag.dylib | awk 'NF { print $NF }')
-          for bad in _NSSetUncaughtExceptionHandler _backtrace; do
-            printf '%s\n' "$imports" | grep -qx "$bad" || continue
-            echo "::error::unexpected symbol $bad"
+          # The injector adds LC_LOAD_DYLIB pointing at the Frameworks path, so
+          # the id must match and no rootless rpath may survive.
+          otool -D artifacts/libDiag.dylib
+          file artifacts/libDiag.dylib
+
+          if strings -a artifacts/libDiag.dylib | grep -Eq '/var/jb|\.jbroot'; then
+            echo "::error::rootless paths survived in libDiag.dylib"
             exit 1
-          done
-          printf '%s\n' "$imports" > "$RUNNER_TEMP/imports.txt"
-          echo "imports:"
-          cat "$RUNNER_TEMP/imports.txt"
+          fi
+
+          # A dylib that silently lost its constructor would load and do
+          # nothing, which looks exactly like "the injection did not work".
+          if ! nm -a artifacts/libDiag.dylib | grep -q diag_hook_init; then
+            echo "::error::diag_hook_init missing - the constructor was stripped"
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
