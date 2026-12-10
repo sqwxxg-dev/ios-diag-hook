@@ -36,13 +36,19 @@ jobs:
       - name: Install tools
         run: |
           # GNU make is the only hard requirement: the Theos makefiles use
-          # .ONESHELL, which macOS make 3.81 does not implement. ldid is not
-          # needed (codesign ad-hoc signs the dylib) and neither is xz, which
-          # only exists to unpack Debian packages.
+          # .ONESHELL, which macOS make 3.81 does not implement.
           brew install make
 
+          # Theos signs its output with `ldid`, which Homebrew would build from
+          # source together with openssl. tools/ldid is an ad-hoc codesign
+          # wrapper: the dylib gets re-signed by the sideloading tool anyway.
+          mkdir -p "$RUNNER_TEMP/bin"
+          install -m 755 tools/ldid "$RUNNER_TEMP/bin/ldid"
+
           echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           make --version | head -n 1
+          ls -l "$RUNNER_TEMP/bin/ldid"
 
       - name: Cache Theos
         uses: actions/cache@v4
@@ -91,6 +97,7 @@ jobs:
           else
             codesign --force --sign - artifacts/libDiag.dylib
           fi
+          codesign -dv artifacts/libDiag.dylib 2>&1 | head -n 3
           otool -l artifacts/libDiag.dylib | grep -A2 LC_RPATH || true
           ls -la artifacts
 

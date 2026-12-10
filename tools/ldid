@@ -1,0 +1,19 @@
+#!/bin/sh
+# Minimal stand-in for ldid, used only by the Theos build.
+#
+# Theos ends its dylib rule with `ldid -S <flags> <file>`, so a code-signing
+# tool has to exist on PATH. Homebrew's ldid drags in openssl and libplist,
+# which this image builds from source for about twelve minutes, and the result
+# would be thrown away anyway: the IPA is re-signed by whatever sideloads it,
+# and dyld only needs a signature that matches its own page hashes.
+#
+# `codesign --sign -` produces exactly that: an ad-hoc signature. Entitlement
+# flags are ignored on purpose; a dylib does not carry any.
+for last_arg do :; done
+
+if [ -z "$last_arg" ]; then
+    echo "ldid: no input file" >&2
+    exit 1
+fi
+
+exec codesign --force --sign - "$last_arg"
