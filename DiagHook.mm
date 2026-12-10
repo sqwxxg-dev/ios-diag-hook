@@ -279,8 +279,24 @@ namespace
     }
 } // namespace
 
+static void diag_hook_init( );
+
+// dyld walks __DATA,__mod_init_func for every image type, dylibs included.
+// `__attribute__((constructor))` alone is not enough of a guarantee: recent
+// ld64 folds the entry into __TEXT,__init_offsets, and that table is not read
+// for a non-executable image on every dyld build. Registering the pointer by
+// hand costs nothing and removes the question.
+__attribute__( ( used, section( "__DATA,__mod_init_func" ) ) )
+static void ( *const diag_hook_ctor )( ) = &diag_hook_init;
+
 __attribute__( ( constructor ) ) static void diag_hook_init( )
 {
+    // Both tables may end up being executed; the second call must do nothing.
+    static bool ran = false;
+    if ( ran )
+        return;
+    ran = true;
+
     open_log( );
 
     NSBundle* bundle = [ NSBundle mainBundle ];

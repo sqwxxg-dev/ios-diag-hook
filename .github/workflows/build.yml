@@ -116,22 +116,15 @@ jobs:
 
           # A dylib that silently lost its constructor would load and do
           # nothing, which looks exactly like "the injection did not work".
-          # The symbol itself is stripped, so check the table dyld walks. With
-          # chained fixups the linker folds __mod_init_func into the equivalent
-          # __init_offsets section, so either one proves the hook will run.
-          has_init=0
-          for section in __mod_init_func __init_offsets; do
-            size=$(otool -l artifacts/libDiag.dylib \
-              | awk -v want="$section" '
-                  $1 == "sectname" && $2 == want { found = 1 }
-                  found && $1 == "size" { print $2; exit }')
-            echo "$section: ${size:-<absent>}"
-            if [ -n "$size" ] && [ "$size" != 0x0000000000000000 ]; then
-              has_init=1
-            fi
-          done
-          if [ "$has_init" -ne 1 ]; then
-            echo "::error::no initialiser table in libDiag.dylib"
+          # The symbol itself is stripped, so check the table dyld walks. The
+          # source registers the entry in __mod_init_func explicitly, so the
+          # section must exist and must not be empty.
+          size=$(otool -l artifacts/libDiag.dylib | awk '
+              $1 == "sectname" && $2 == "__mod_init_func" { found = 1 }
+              found && $1 == "size" { print $2; exit }')
+          echo "__mod_init_func: ${size:-<absent>}"
+          if [ -z "$size" ] || [ "$size" = 0x0000000000000000 ]; then
+            echo "::error::no initialiser entry in libDiag.dylib"
             exit 1
           fi
 
