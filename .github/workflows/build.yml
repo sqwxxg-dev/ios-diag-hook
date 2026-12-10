@@ -118,6 +118,7 @@ jobs:
           # nothing, which looks exactly like "the injection did not work".
           # The symbol name survives only until `strip`, so look at the section
           # that dyld actually walks instead.
+          otool -l artifacts/libDiag.dylib | grep -E 'sectname|segname' | sort -u
           init_size=$(otool -l artifacts/libDiag.dylib \
             | awk '/sectname __mod_init_func/{f=1} f&&/^ *size/{print $2; exit}')
           echo "mod_init_func size: ${init_size:-<section missing>}"
