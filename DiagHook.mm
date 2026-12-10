@@ -179,6 +179,78 @@ namespace
         }
     }
 
+    // The last few kilobytes of the log, so the on-screen report is useful on
+    // its own: the app dies instantly and there is no console to read.
+    NSString* log_tail( )
+    {
+        if ( g_path[ 0 ] == '\0' )
+            return @"";
+
+        const int fd = open( g_path, O_RDONLY );
+        if ( fd < 0 )
+            return @"";
+
+        const off_t size = lseek( fd, 0, SEEK_END );
+        const off_t start = size > 2500 ? size - 2500 : 0;
+        lseek( fd, start, SEEK_SET );
+
+        char buffer[ 3000 ];
+        const ssize_t got = read( fd, buffer, sizeof( buffer ) - 1 );
+        close( fd );
+        if ( got <= 0 )
+            return @"";
+        buffer[ got ] = '\0';
+
+        NSString* text = [ [ NSString alloc ] initWithBytes: buffer
+                                                     length: static_cast< NSUInteger >( got )
+                                                   encoding: NSUTF8StringEncoding ];
+        return text ?: [ [ NSString alloc ] initWithBytes: buffer
+                                                    length: static_cast< NSUInteger >( got )
+                                                  encoding: NSISOLatin1StringEncoding ];
+    }
+
+    // Writing the pasteboard needs no permission; reading it elsewhere does,
+    // which is why this is a fallback and not the only channel.
+    void copy_to_pasteboard( NSString* report )
+    {
+        @try
+        {
+            [ UIPasteboard generalPasteboard ].string = report;
+        }
+        @catch ( NSException* exception )
+        {
+            logf_( "pasteboard failed: %s", exception.reason.UTF8String ?: "?" );
+        }
+    }
+
+    // Keeps the process alive long enough to show the report and to let the
+    // user copy it. On a background thread the window has to be built by the
+    // main thread, so this thread sleeps instead of letting abort() run.
+    void present_report( NSString* report )
+    {
+        if ( [ NSThread isMainThread ] )
+        {
+            copy_to_pasteboard( report );
+            show_overlay( report );
+            return;
+        }
+
+        dispatch_async( dispatch_get_main_queue( ), ^{
+            copy_to_pasteboard( report );
+            show_overlay( report );
+        } );
+
+        sleep( 32 );
+    }
+
+    NSString* crash_report( NSString* title )
+    {
+        return [ NSString stringWithFormat:
+                 @"%@\n\ndocuments: %s\n\n--- tail of the log ---\n%@",
+                 title, g_path[ 0 ] ? g_path : "(no log)",
+                 log_tail( ) ];
+    }
+
     // --- handlers --------------------------------------------------------
     void on_uncaught( NSException* exception )
     {
@@ -200,22 +272,79 @@ namespace
         logf_( "%s", entitlements_summary( ).UTF8String );
 
         NSString* report = [ NSString stringWithFormat:
-                             @"%@\n%@\n\n--- entitlements ---\n%@\n\n--- log ---\n%@/diag.log",
+                             @"%@\n%@\n\n--- entitlements ---\n%@\n\n--- tail of the log ---\n%@",
                              exception.name,
                              exception.reason ?: @"(no reason)",
                              entitlements_summary( ),
-                             [ NSString stringWithUTF8String: getenv( "HOME" ) ?: "/var/mobile" ] ];
+                             log_tail( ) ];
 
-        show_overlay( report );
+        present_report( report );
     }
 
     std::terminate_handler g_previous_terminate = nullptr;
 
+    // The game dies on an ObjC exception that is rethrown through C++ frames,
+    // which ends in std::terminate and never reaches NSSetUncaughtExceptionHandler.
+    // The exception object is still in flight at this point, so libc++abi can
+    // hand it over. dlsym rather than a direct call: an unresolved symbol would
+    // make dyld refuse to load this dylib at all.
+    void log_primary_exception( )
+    {
+        typedef void* ( *primary_fn )( );
+
+        static primary_fn current_primary =
+            reinterpret_cast< primary_fn >( dlsym( RTLD_DEFAULT, "__cxa_current_primary_exception" ) );
+        if ( !current_primary )
+        {
+            logf_( "primary exception: <no __cxa_current_primary_exception>" );
+            return;
+        }
+
+        void* object = current_primary( );
+        if ( !object )
+        {
+            logf_( "primary exception: <empty>" );
+            return;
+        }
+
+        @try
+        {
+            id exception = ( __bridge id )object;
+            if ( [ exception isKindOfClass: [ NSException class ] ] )
+            {
+                NSException* ns = exception;
+                logf_( "primary exception: %s: %s",
+                       ns.name.UTF8String ?: "?", ns.reason.UTF8String ?: "(no reason)" );
+
+                NSArray< NSString* >* symbols = ns.callStackSymbols;
+                for ( NSUInteger i = 0; i < symbols.count; i++ )
+                    logf_( "  [%2lu] %s", static_cast< unsigned long >( i ), symbols[ i ].UTF8String );
+            }
+            else
+            {
+                logf_( "primary exception object: %s", [ exception description ].UTF8String );
+            }
+        }
+        @catch ( NSException* exception )
+        {
+            logf_( "primary exception unreadable: %s", exception.reason.UTF8String ?: "?" );
+        }
+    }
+
     void on_terminate( )
     {
-        logf_( "=== std::terminate (isolate thread %s)",
+        logf_( "" );
+        logf_( "=== std::terminate (thread %s)",
                [ NSThread isMainThread ] ? "main" : "background" );
+
+        log_primary_exception( );
         dump_backtrace( );
+
+        logf_( "--- stack symbols ---" );
+        for ( NSString* line in [ NSThread callStackSymbols ] )
+            logf_( "%s", line.UTF8String );
+
+        present_report( crash_report( @"std::terminate" ) );
 
         std::terminate_handler previous = g_previous_terminate;
         g_previous_terminate = nullptr;
@@ -229,6 +358,12 @@ namespace
     {
         logf_( "=== SIGNAL %d (%s)", signal_number, strsignal( signal_number ) );
         dump_backtrace( );
+
+        // Memory faults get no window: the handler may fault again while UIKit
+        // walks memory it cannot read. abort() from std::terminate is safe, and
+        // it is the signal this app actually delivers.
+        if ( signal_number == SIGABRT && !g_overlay_shown )
+            present_report( crash_report( @"abort" ) );
 
         signal( signal_number, SIG_DFL );
         raise( signal_number );

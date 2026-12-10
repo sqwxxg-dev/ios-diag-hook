@@ -386,7 +386,8 @@ def verify_output(output_path: str, expected) -> None:
     print("all copied entries verified", flush=True)
 
 
-def inject(ipa_path: str, dylibs, output_path: str, verify: bool = True):
+def inject(ipa_path: str, dylibs, output_path: str, verify: bool = True,
+           file_sharing: bool = False):
     """dylibs is a sequence of (file_name, blob) pairs."""
     if not dylibs:
         raise InjectionError("nothing to inject")
@@ -426,6 +427,21 @@ def inject(ipa_path: str, dylibs, output_path: str, verify: bool = True):
             if install_path not in present:
                 raise InjectionError("load command verification failed for %s"
                                      % install_path)
+
+        # The diagnostic dylib writes its report into the app's Documents
+        # directory. Without these two keys that directory is invisible: Files
+        # shows nothing and the log can only be pulled from a backup.
+        plist_path = app_dir + "/Info.plist"
+        patched_plist = None
+        if file_sharing:
+            try:
+                info_plist = plistlib.loads(source.read(plist_path))
+            except KeyError:
+                raise InjectionError("%s is missing" % plist_path)
+            info_plist["UIFileSharingEnabled"] = True
+            info_plist["LSSupportsOpeningDocumentsInPlace"] = True
+            patched_plist = plistlib.dumps(info_plist, fmt=plistlib.FMT_XML)
+            print("plist:      %s (documents now visible in Files)" % plist_path)
 
         total = len(source.infolist())
         done = 0
@@ -470,6 +486,13 @@ def inject(ipa_path: str, dylibs, output_path: str, verify: bool = True):
                 if entry.filename == executable_path:
                     with target.open(info, "w", force_zip64=needs_zip64) as handle:
                         handle.write(patched)
+                    continue
+
+                if patched_plist is not None and entry.filename == plist_path:
+                    with target.open(info, "w", force_zip64=needs_zip64) as handle:
+                        handle.write(patched_plist)
+                    copied[entry.filename] = (len(patched_plist),
+                                              zlib.crc32(patched_plist) & 0xFFFFFFFF)
                     continue
 
                 written = 0
@@ -556,6 +579,8 @@ def main(argv=None) -> int:
     parser.add_argument("--dylib-name", default=DYLIB_NAME,
                         help="name to give the dylib taken from --deb")
     parser.add_argument("--force", action="store_true", help="overwrite the output")
+    parser.add_argument("--file-sharing", action="store_true",
+                        help="make the app's Documents directory visible in Files")
     parser.add_argument("--no-verify", action="store_true",
                         help="skip reading the finished archive back (faster, unsafe)")
     args = parser.parse_args(argv)
@@ -577,7 +602,8 @@ def main(argv=None) -> int:
         else:
             dylibs = [parse_dylib_argument(value) for value in args.dylib]
 
-        inject(args.ipa, dylibs, output, verify=not args.no_verify)
+        inject(args.ipa, dylibs, output, verify=not args.no_verify,
+               file_sharing=args.file_sharing)
     except InjectionError as error:
         print("error: %s" % error, file=sys.stderr)
         return 1
